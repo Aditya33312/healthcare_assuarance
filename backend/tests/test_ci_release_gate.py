@@ -156,6 +156,32 @@ def test_idempotency_identity_changes_for_each_resolved_gate_attempt() -> None:
     assert all(key.startswith("github:") and len(key) == 71 for key in idempotency_keys)
 
 
+def test_ci_context_is_forwarded_as_run_source_metadata() -> None:
+    config = replace(
+        _config(),
+        repository="example/clinical-app",
+        execution_profile="release",
+        pipeline_run_id="987654",
+        workflow_url="https://github.com/example/clinical-app/actions/runs/987654",
+    )
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            seen.update(json.loads(request.content)["source"])
+            return httpx.Response(202, json={"run_id": "run_context"})
+        return httpx.Response(200, json=_complete_status("PASS"))
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        outcome = run_release_gate(config, client=client, sleep=lambda _seconds: None)
+
+    assert outcome.exit_code == 0
+    assert seen["repository"] == "example/clinical-app"
+    assert seen["execution_profile"] == "release"
+    assert seen["pipeline_run_id"] == "987654"
+    assert seen["workflow_url"] == "https://github.com/example/clinical-app/actions/runs/987654"
+
+
 @pytest.mark.parametrize(
     "terminal_body",
     [

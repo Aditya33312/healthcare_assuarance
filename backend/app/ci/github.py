@@ -31,6 +31,10 @@ class GateConfig:
     github_run_id: str
     github_run_attempt: int
     pull_request: int | None = None
+    repository: str | None = None
+    execution_profile: str | None = None
+    pipeline_run_id: str | None = None
+    workflow_url: str | None = None
     timeout_seconds: float = 1_800
     poll_interval_seconds: float = 5
     fail_on_warn: bool = False
@@ -43,6 +47,7 @@ class GateOutcome:
     execution_status: str
     release_decision: str | None
     message: str
+    status_body: dict[str, object] | None = field(default=None, repr=False)
 
 
 def run_release_gate(
@@ -74,6 +79,10 @@ def run_release_gate(
             "pull_request": config.pull_request,
             "github_run_id": config.github_run_id,
             "github_run_attempt": config.github_run_attempt,
+            "repository": config.repository,
+            "execution_profile": config.execution_profile,
+            "pipeline_run_id": config.pipeline_run_id,
+            "workflow_url": config.workflow_url,
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -82,6 +91,19 @@ def run_release_gate(
         "Authorization": f"Bearer {config.api_key}",
         "Idempotency-Key": f"github:{hashlib.sha256(identity).hexdigest()}",
     }
+    source = {
+        "trigger": "github",
+        "commit_sha": config.commit_sha,
+        "branch": config.branch,
+        "pull_request": config.pull_request,
+    }
+    optional_source = {
+        "repository": config.repository,
+        "execution_profile": config.execution_profile,
+        "pipeline_run_id": config.pipeline_run_id,
+        "workflow_url": config.workflow_url,
+    }
+    source.update({key: value for key, value in optional_source.items() if value is not None})
     payload = {
         "system_id": config.system_id,
         "system_version": config.system_version,
@@ -89,12 +111,7 @@ def run_release_gate(
         "test_suite_id": config.test_suite_id,
         "test_suite_version": config.test_suite_version,
         "test_plan_id": config.test_plan_id,
-        "source": {
-            "trigger": "github",
-            "commit_sha": config.commit_sha,
-            "branch": config.branch,
-            "pull_request": config.pull_request,
-        },
+        "source": source,
     }
     try:
         response = http_client.post(
@@ -128,6 +145,7 @@ def run_release_gate(
                     release_decision,
                     release_contract_valid=_release_contract_valid(status_body, release_decision),
                     fail_on_warn=config.fail_on_warn,
+                    status_body=dict(status_body),
                 )
             if monotonic() >= deadline:
                 return _technical(run_id, "Assurance timed out before a release decision.")
@@ -154,6 +172,7 @@ def _terminal_outcome(
     *,
     release_contract_valid: bool,
     fail_on_warn: bool,
+    status_body: dict[str, object] | None = None,
 ) -> GateOutcome:
     if execution_status != "COMPLETED":
         return _technical(run_id, "Assurance could not complete.", execution_status)
@@ -164,7 +183,9 @@ def _terminal_outcome(
                 "Gatekeeper did not return a complete release-eligible assessment.",
                 execution_status,
             )
-        return GateOutcome(0, run_id, execution_status, release_decision, "Gatekeeper PASS.")
+        return GateOutcome(
+            0, run_id, execution_status, release_decision, "Gatekeeper PASS.", status_body
+        )
     if release_decision == "WARN":
         if not release_contract_valid:
             return _technical(
@@ -178,6 +199,7 @@ def _terminal_outcome(
             execution_status,
             release_decision,
             "Gatekeeper WARN.",
+            status_body,
         )
     if release_decision == "BLOCK":
         if not release_contract_valid:
@@ -186,7 +208,9 @@ def _terminal_outcome(
                 "Gatekeeper did not return an internally consistent clinical block.",
                 execution_status,
             )
-        return GateOutcome(1, run_id, execution_status, release_decision, "Gatekeeper BLOCK.")
+        return GateOutcome(
+            1, run_id, execution_status, release_decision, "Gatekeeper BLOCK.", status_body
+        )
     return _technical(run_id, "No valid release decision was produced.", execution_status)
 
 
